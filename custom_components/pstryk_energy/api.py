@@ -31,6 +31,12 @@ class PstrykRateLimited(PstrykAPIError):
         self.retry_after = retry_after
 
 
+def _describe(err: Exception) -> str:
+    """Error text that is never blank (str(TimeoutError()) is '')."""
+    message = str(err)
+    return f"{type(err).__name__}: {message}" if message else type(err).__name__
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -42,7 +48,7 @@ class PstrykApiClient:
 
     async def async_get(self, params: dict[str, str]) -> dict:
         """GET unified-metrics with retries. Returns parsed JSON dict."""
-        last_error: Exception | None = None
+        last_error = ""
         for attempt in range(len(RETRY_BACKOFF_S) + 1):
             if attempt:
                 await asyncio.sleep(RETRY_BACKOFF_S[attempt - 1])
@@ -62,23 +68,25 @@ class PstrykApiClient:
                             except ValueError:
                                 pass
                         raise PstrykRateLimited(retry_after)
-                    body = (await resp.text())[:200]
                     if resp.status >= 500:
-                        last_error = PstrykAPIError(f"HTTP {resp.status}: {body}")
-                        _LOGGER.warning(
-                            "Pstryk request failed (attempt %d): HTTP %d",
+                        # 5xx bodies are proxy HTML pages; the status says it all.
+                        last_error = f"HTTP {resp.status}"
+                        _LOGGER.debug(
+                            "Pstryk request failed (attempt %d): %s",
                             attempt + 1,
-                            resp.status,
+                            last_error,
                         )
                         continue
+                    body = (await resp.text())[:200]
                     raise PstrykAPIError(f"HTTP {resp.status}: {body}")
             except (PstrykAuthError, PstrykRateLimited):
                 raise
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-                last_error = err
-                _LOGGER.warning(
-                    "Pstryk request failed (attempt %d): %s", attempt + 1, err
+                last_error = _describe(err)
+                _LOGGER.debug(
+                    "Pstryk request failed (attempt %d): %s", attempt + 1, last_error
                 )
+        # The coordinator logs this once via UpdateFailed; attempts stay at DEBUG.
         raise PstrykAPIError(f"Request failed after retries: {last_error}")
 
     async def async_latest(self) -> dict:

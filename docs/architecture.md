@@ -109,8 +109,11 @@ State classes (recorder-correct statistics):
 - `cost_today`: `TOTAL` + `last_reset` (Warsaw midnight) — negative-spot
   hours can dip the running sum, which TOTAL_INCREASING would misread as a
   reset.
-- `cost_yesterday/month`, `consumption_yesterday/month`: `MEASUREMENT` —
-  period-report values that replace wholesale; meters they are not.
+- `cost_yesterday/month`, `consumption_yesterday/month`, `hourly_cost`:
+  `TOTAL` + `last_reset` marking the reported period (yesterday's Warsaw
+  midnight, the Warsaw month start, the hour's completion `as_of`). HA rejects
+  `MEASUREMENT` for `energy`/`monetary`; each rollover starts a new
+  statistics cycle.
 - `power`: staleness-guarded `max(15, 1.5 × poll_minutes)`; a stalled feed
   reports unknown instead of a constant kW.
 

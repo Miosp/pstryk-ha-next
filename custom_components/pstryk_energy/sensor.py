@@ -365,6 +365,23 @@ def _today_hours(data: UsageData) -> list:
     return [h for h in data.hours_today if h.start.astimezone(TZ_WARSAW).date() == today]
 
 
+def _yesterday_frame(data: UsageData) -> UsageDay | None:
+    yesterday = dt_util.utcnow().astimezone(TZ_WARSAW).date() - timedelta(days=1)
+    for day in data.days_month:
+        if day.start.astimezone(TZ_WARSAW).date() == yesterday:
+            return day
+    return None
+
+
+def _month_start_utc() -> datetime:
+    return (
+        dt_util.utcnow()
+        .astimezone(TZ_WARSAW)
+        .replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        .astimezone(dt_util.UTC)
+    )
+
+
 def _completed_month_days(data: UsageData) -> list:
     """Completed days of the CURRENT Warsaw month (previous-month spillover excluded)."""
     today_local = dt_util.utcnow().astimezone(TZ_WARSAW).date()
@@ -443,9 +460,9 @@ class PstrykCostYesterdaySensor(PstrykEntityBase, SensorEntity):
     """Cost of the last completed day, with its full breakdown."""
 
     _attr_device_class = SensorDeviceClass.MONETARY
-    # Period-report value (replaces wholesale at rollover): MEASUREMENT so
-    # the recorder does not treat the drop as a meter anomaly.
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    # Period-report value: TOTAL with last_reset = start of the reported
+    # period, so each rollover starts a new statistics cycle.
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_native_unit_of_measurement = "PLN"
     _attr_suggested_display_precision = 2
     _attr_name = "Cost yesterday"
@@ -457,13 +474,12 @@ class PstrykCostYesterdaySensor(PstrykEntityBase, SensorEntity):
 
     def _day(self) -> UsageDay | None:
         data: UsageData | None = self.coordinator.data
-        if not data:
-            return None
-        yesterday = dt_util.utcnow().astimezone(TZ_WARSAW).date() - timedelta(days=1)
-        for day in data.days_month:
-            if day.start.astimezone(TZ_WARSAW).date() == yesterday:
-                return day
-        return None
+        return _yesterday_frame(data) if data else None
+
+    @property
+    def last_reset(self) -> datetime | None:
+        day = self._day()
+        return day.start if day else None
 
     @property
     def native_value(self) -> float | None:
@@ -485,8 +501,8 @@ class PstrykCostMonthSensor(PstrykEntityBase, SensorEntity):
     """Month-to-date cost over completed days, with a linear forecast."""
 
     _attr_device_class = SensorDeviceClass.MONETARY
-    # Period-report value (replaces wholesale at rollover): MEASUREMENT.
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    # Month-to-date: TOTAL, reset at the Warsaw month start.
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_native_unit_of_measurement = "PLN"
     _attr_suggested_display_precision = 2
     _attr_name = "Cost month"
@@ -501,6 +517,10 @@ class PstrykCostMonthSensor(PstrykEntityBase, SensorEntity):
         if not data:
             return []
         return _completed_month_days(data)
+
+    @property
+    def last_reset(self) -> datetime:
+        return _month_start_utc()
 
     @property
     def native_value(self) -> float | None:
@@ -534,7 +554,8 @@ class PstrykHourlyCostSensor(PstrykEntityBase, SensorEntity):
     """Cost of the last completed hour."""
 
     _attr_device_class = SensorDeviceClass.MONETARY
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    # One value per hour: TOTAL; the hour's completion as_of marks each new cycle.
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_native_unit_of_measurement = "PLN"
     _attr_suggested_display_precision = 2
     _attr_name = "Hourly cost"
@@ -543,6 +564,11 @@ class PstrykHourlyCostSensor(PstrykEntityBase, SensorEntity):
         super().__init__(coordinator, entry)
         self._attr_unique_id = f"{entry.entry_id}_hourly_cost"
         self.entity_id = "sensor.pstryk_hourly_cost"
+
+    @property
+    def last_reset(self) -> datetime | None:
+        data: UsageData | None = self.coordinator.data
+        return data.latest.hour_cost_as_of if data else None
 
     @property
     def native_value(self) -> float | None:
@@ -596,8 +622,9 @@ class PstrykConsumptionDaySensor(PstrykEntityBase, SensorEntity):
     """Yesterday (single day) or month (sum of completed days)."""
 
     _attr_device_class = SensorDeviceClass.ENERGY
-    # Period-report values (yesterday / month): MEASUREMENT, not meters.
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    # Period-report values (yesterday / month): TOTAL with last_reset at the
+    # period start. Not TOTAL_INCREASING: the yesterday value can go down.
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_native_unit_of_measurement = "kWh"
     _attr_suggested_display_precision = 2
 
@@ -613,15 +640,19 @@ class PstrykConsumptionDaySensor(PstrykEntityBase, SensorEntity):
         data: UsageData | None = self.coordinator.data
         if not data:
             return None
-        today_local = dt_util.utcnow().astimezone(TZ_WARSAW).date()
         if self._kind == "yesterday":
-            target = today_local - timedelta(days=1)
-            for day in data.days_month:
-                if day.start.astimezone(TZ_WARSAW).date() == target:
-                    return day.kwh
-            return None
+            day = _yesterday_frame(data)
+            return day.kwh if day else None
         days = _completed_month_days(data)
         return sum(d.kwh for d in days) if days else None
+
+    @property
+    def last_reset(self) -> datetime | None:
+        if self._kind == "month":
+            return _month_start_utc()
+        data: UsageData | None = self.coordinator.data
+        day = _yesterday_frame(data) if data else None
+        return day.start if day else None
 
 
 class PstrykPowerSensor(PstrykEntityBase, SensorEntity):

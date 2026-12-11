@@ -1,4 +1,5 @@
 """API client tests via aioclient_mock."""
+import logging
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ from yarl import URL
 
 from custom_components.pstryk_energy.api import (
     PstrykApiClient,
+    PstrykAPIError,
     PstrykAuthError,
     PstrykRateLimited,
 )
@@ -93,3 +95,29 @@ async def test_5xx_retries_then_succeeds(hass, aioclient_mock):
         result = await client.async_latest()
     assert result == {"frames": []}
     assert len(aioclient_mock.mock_calls) == 3
+
+
+async def test_5xx_exhausted_reports_status_without_body(hass, aioclient_mock, caplog):
+    client = make_client(hass)
+    aioclient_mock.get(
+        BASE_URL, status=503, text="<html><body><h1>503 Service Unavailable</h1></body></html>"
+    )
+    with (
+        patch("custom_components.pstryk_energy.api.RETRY_BACKOFF_S", (0, 0, 0)),
+        pytest.raises(PstrykAPIError) as exc,
+    ):
+        await client.async_latest()
+    assert str(exc.value) == "Request failed after retries: HTTP 503"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_timeout_exhausted_names_error_type(hass, aioclient_mock, caplog):
+    client = make_client(hass)
+    aioclient_mock.get(BASE_URL, exc=TimeoutError())
+    with (
+        patch("custom_components.pstryk_energy.api.RETRY_BACKOFF_S", (0, 0, 0)),
+        pytest.raises(PstrykAPIError) as exc,
+    ):
+        await client.async_latest()
+    assert str(exc.value) == "Request failed after retries: TimeoutError"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
