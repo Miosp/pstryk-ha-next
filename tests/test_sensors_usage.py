@@ -70,7 +70,7 @@ async def test_cost_and_consumption_sensors(hass, aioclient_mock):
 
     cost_yesterday = hass.states.get("sensor.pstryk_cost_yesterday")
     assert abs(float(cost_yesterday.state) - 7.4) < 0.01
-    assert cost_yesterday.attributes["state_class"] == "measurement"
+    assert cost_yesterday.attributes["state_class"] == "total"
 
     cost_month = hass.states.get("sensor.pstryk_cost_month")
     # Completed days only (today's partial frame excluded): 6.0 + 7.4.
@@ -246,3 +246,32 @@ async def test_cost_today_breakdown_zeroed_when_day_frame_zero(hass, aioclient_m
     attrs = hass.states.get("sensor.pstryk_cost_today").attributes
     assert attrs["energy_net"] == 0.0
     assert attrs["vat"] == 0.0
+
+
+async def test_period_sensors_use_total_with_period_last_reset(hass, aioclient_mock, caplog):
+    """Period sensors must be TOTAL + last_reset (HA rejects MEASUREMENT for energy/monetary)."""
+    local = dt_util.utcnow().astimezone(TZ_WARSAW)
+    if local.day < 3:
+        pytest.skip("synthetic day-2 frame falls in previous month on the 1st/2nd")
+    entry = await setup_entry(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]["usage_coordinator"]
+    data = synthetic_usage()
+    coordinator.async_set_updated_data(data)
+    await hass.async_block_till_done()
+
+    yesterday_start = _warsaw_day_start(1)
+    month_start = datetime.combine(
+        local.date().replace(day=1), datetime.min.time(), TZ_WARSAW
+    ).astimezone(dt_util.UTC)
+    expected_reset = {
+        "sensor.pstryk_cost_yesterday": yesterday_start,
+        "sensor.pstryk_consumption_yesterday": yesterday_start,
+        "sensor.pstryk_cost_month": month_start,
+        "sensor.pstryk_consumption_month": month_start,
+        "sensor.pstryk_hourly_cost": data.latest.hour_cost_as_of,
+    }
+    for entity_id, reset in expected_reset.items():
+        state = hass.states.get(entity_id)
+        assert state.attributes["state_class"] == "total", entity_id
+        assert state.attributes["last_reset"] == reset.isoformat(), entity_id
+    assert "is using state class" not in caplog.text
